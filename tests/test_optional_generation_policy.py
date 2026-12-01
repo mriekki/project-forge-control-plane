@@ -14,6 +14,7 @@ QUALIFIED_RELEASES = (
     ("ccffdc6ea46d14f1d0fd32483ad80be5c5499d4a", "4.36.3"),
     ("ccffdc6ea46d14f1d0fd32483ad80be5c5499d4a", "4.36.4"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.36.4"),
+    ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.36.6"),
 )
 
 
@@ -95,6 +96,32 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
                         with self.assertRaises(PolicyError):
                             select(policy, future, **{**inputs, "revision": "b" * 40},
                                    advertised_profiles=[profile])
+
+    def test_current_qualification_never_authorizes_unmatched_manifest_or_future_release(self):
+        policy = load(ROOT / "config/optional-generation-approvals.json")
+        revision, version = QUALIFIED_RELEASES[-1]
+        for profile in (AUTH, FEEDBACK):
+            _, manifest, inputs = self.fixture(profile)
+            manifest["bootstrap"]["commit"] = revision
+            manifest["generation"]["project-forge"]["version"] = version
+            inputs.update(revision=revision, stable_version=version)
+            self.assertEqual(select(policy, manifest, **inputs, advertised_profiles=[profile]),
+                             {"profile": profile, "package_version": version})
+            for field, value in (("state", "draft"), ("schemaVersion", 1)):
+                bad = copy.deepcopy(manifest)
+                bad[field] = value
+                with self.subTest(profile=profile, field=field), self.assertRaises(PolicyError):
+                    select(policy, bad, **inputs, advertised_profiles=[profile])
+            for invalid in ("4.36.5", "4.36.7"):
+                bad = copy.deepcopy(manifest)
+                bad["generation"]["project-forge"]["version"] = invalid
+                with self.subTest(profile=profile, version=invalid), self.assertRaises(PolicyError):
+                    select(policy, bad, **{**inputs, "stable_version": invalid},
+                           advertised_profiles=[profile])
+            bad = copy.deepcopy(manifest)
+            bad["generation"]["project-forge"]["profile"] = "greenfield-release-notes-project"
+            with self.assertRaises(PolicyError):
+                select(policy, bad, **inputs, advertised_profiles=[profile])
 
     def test_corrected_revision_cannot_borrow_old_package_qualification(self):
         policy = load(ROOT / "config/optional-generation-approvals.json")
