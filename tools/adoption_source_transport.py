@@ -211,8 +211,11 @@ def qualify_one(binding, adoption, artifacts, jwt, destination, request, checkou
     try:
         stage("adoption-token-permissions", need, minted.get("permissions") == PERMISSIONS,
               "Source permissions differ")
-        stage("adoption-mint-identity", validate_scope, binding,
-              {"total_count": 1, "repositories": minted.get("repositories")})
+        repos = minted.get("repositories")
+        stage("adoption-mint-identity", need, isinstance(repos, list) and len(repos) == 1
+              and isinstance(repos[0], dict) and type(repos[0].get("id")) is int
+              and repos[0]["id"] == binding["repositoryId"]
+              and repos[0].get("full_name") == binding["repository"], "Source mint identity differs")
         stage("adoption-scope-before", observe, binding, token, request)
         stage("adoption-exact-checkout", checkout, binding, token, destination)
         stage("adoption-scope-after", observe, binding, token, request)
