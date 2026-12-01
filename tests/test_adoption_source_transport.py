@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -8,7 +9,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from adoption_source_transport import qualify_transport, resolve_policy, verify_checkout
+from adoption_source_transport import (json_semantically_equal, qualify_transport,
+                                       resolve_policy, strict_json, verify_checkout)
 from bootstrap_source_binding import SourceBindingError
 from bootstrap_source_transport import PERMISSIONS
 
@@ -91,7 +93,8 @@ class AdoptionSourceTransportTests(unittest.TestCase):
                     verify_checkout(checkout, binding, adoption, artifacts)
 
     def test_source_tokens_scoped_sequential_and_revoked_on_failure(self):
-        for failure in (None, "permissions", "scope", "proof", "revoke"):
+        for failure in (None, "permissions", "scope", "wrong-id", "mint", "ambiguous-mint",
+                        "checkout", "proof", "revoke"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
                 raw, artifacts, policy = fixture()
                 events = []
@@ -100,6 +103,10 @@ class AdoptionSourceTransportTests(unittest.TestCase):
                     events.append(method + " " + endpoint)
                     if method == "POST":
                         self.assertFalse(current)
+                        if failure == "mint":
+                            raise RuntimeError("private detail")
+                        if failure == "ambiguous-mint":
+                            return {"token": "unsafe\ncredential"}
                         rid = body["repository_ids"][0]
                         self.assertEqual(body["permissions"], {"contents": "read"})
                         binding = policy["original" if rid == 1 else "candidate"]
@@ -119,10 +126,12 @@ class AdoptionSourceTransportTests(unittest.TestCase):
                     if endpoint.startswith("/installation/repositories"):
                         return {"total_count": 2 if failure == "scope" else 1,
                                 "repositories": [current["repo"]]}
-                    return current["repo"]
+                    return dict(current["repo"], id=99) if failure == "wrong-id" else current["repo"]
                 def checkout(binding, token, destination):
                     events.append("checkout")
                     destination.mkdir()
+                    if failure == "checkout":
+                        raise ValueError("private detail must not escape")
                 def verify(*args):
                     events.append("verify")
                     if failure == "proof":
@@ -138,7 +147,72 @@ class AdoptionSourceTransportTests(unittest.TestCase):
                         qualify_transport(policy, raw, artifacts, "synthetic-jwt", tmp,
                                           request=request, checkout=checkout, verify=verify)
                     self.assertNotIn("private detail", str(ctx.exception))
-                    self.assertEqual(events.count("DELETE /installation/token"), 1)
-                    if failure in ("permissions", "scope"):
+                    self.assertEqual(events.count("DELETE /installation/token"),
+                                     0 if failure in ("mint", "ambiguous-mint") else 1)
+                    self.assertEqual(sum(e.startswith("POST ") for e in events), 1)
+                    if failure in ("permissions", "scope", "wrong-id", "mint", "ambiguous-mint"):
                         self.assertNotIn("checkout", events)
                 self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_json_types_and_finite_numbers(self):
+        for a, b in ((b'{"a":[true]}', b'{"a":[1]}'),
+                     (b'{"a":false}', b'{"a":0}'),
+                     (b'{"a":0.10000000000000000001}', b'{"a":0.1}')):
+            self.assertFalse(json_semantically_equal(strict_json(a), strict_json(b)))
+        self.assertTrue(json_semantically_equal(strict_json(b'{"a":1.0,"b":true}'),
+                                                strict_json(b'{"b":true,"a":1}')))
+        for bad in (b'1e9999', b'-1e9999', b'NaN', b'Infinity'):
+            with self.assertRaises(SourceBindingError):
+                strict_json(bad)
+
+    def test_actual_verifier_refuses_identity_schema_protocol_bytes_and_mode(self):
+        for failure in ("schema", "protocol", "commit", "tree", "bytes", "mode"):
+            if failure == "mode" and os.name != "posix":
+                continue
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                git(root, "init", "-q")
+                raw, artifacts, policy = fixture()
+                public = json.loads(artifacts["schema"])
+                public["additionalProperties"] = False
+                if failure == "protocol":
+                    public["properties"]["adoptionKit"]["properties"]["protocolVersion"]["const"] = 2
+                artifacts["schema"] = json.dumps(public).encode()
+                descriptor = json.loads(raw)
+                descriptor["adoption"]["contract"]["schema"]["sha256"] = hashlib.sha256(
+                    artifacts["schema"]).hexdigest()
+                original = copy.deepcopy(public)
+                if failure == "schema":
+                    original["additionalProperties"] = 0
+                (root / "schema").mkdir()
+                (root / "installer").mkdir()
+                (root / "schema/project-adoption.schema.json").write_text(json.dumps(original))
+                (root / "schema/project-forge-operations.schema.json").write_bytes(
+                    artifacts["operationsSchema"])
+                entry = root / "installer/apply-project-adoption.py"
+                entry.write_text("raise RuntimeError('never execute')")
+                git(root, "add", "-A")
+                git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "fixture")
+                binding = policy["original"]
+                binding["sourceCommit"] = git(root, "rev-parse", "HEAD")
+                binding["logicalRevision"] = binding["sourceCommit"]
+                binding["sourceTree"] = git(root, "rev-parse", "HEAD^{tree}")
+                descriptor["adoption"]["kit"]["revision"] = binding["sourceCommit"]
+                policy["candidate"].update(logicalRevision=binding["logicalRevision"],
+                                           sourceTree=binding["sourceTree"])
+                raw = json.dumps(descriptor).encode()
+                policy["descriptorSha256"] = hashlib.sha256(raw).hexdigest()
+                adoption = resolve_policy(policy, raw, artifacts)
+                if failure == "commit":
+                    binding["sourceCommit"] = "f" * 40
+                elif failure == "tree":
+                    binding["sourceTree"] = "f" * 40
+                elif failure == "bytes":
+                    git(root, "update-index", "--assume-unchanged", "installer/apply-project-adoption.py")
+                    entry.write_text("changed")
+                elif failure == "mode":
+                    git(root, "config", "core.filemode", "false")
+                    entry.chmod(0o755)
+                with self.assertRaises(SourceBindingError):
+                    verify_checkout(root, binding, adoption, artifacts)

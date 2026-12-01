@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from decimal import Decimal
 import os
 from pathlib import Path
 import re
@@ -40,8 +41,38 @@ def strict_json(raw):
     need(isinstance(raw, bytes) and 0 < len(raw) <= 2 * 1024 * 1024,
          "Invalid public contract bytes")
     return json.loads(raw, object_pairs_hook=unique,
+                      parse_float=finite_decimal,
                       parse_constant=lambda _: (_ for _ in ()).throw(
                           SourceBindingError("Invalid JSON constant")))
+
+
+def finite_decimal(value):
+    # Exact decimal semantics; reject numbers outside finite binary64 range
+    # rather than letting a legal exponent silently overflow to infinity.
+    from math import isfinite
+    from decimal import InvalidOperation
+    try:
+        number = Decimal(value)
+        need(number.is_finite() and isfinite(float(number)),
+             "Nonfinite JSON number")
+    except (InvalidOperation, OverflowError, ValueError):
+        raise SourceBindingError("Invalid JSON number") from None
+    return number
+
+
+def json_semantically_equal(left, right):
+    # JSON booleans are not numbers, even though bool subclasses int.
+    if type(left) in (int, Decimal) and type(right) in (int, Decimal):
+        return left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            json_semantically_equal(left[key], right[key]) for key in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            json_semantically_equal(a, b) for a, b in zip(left, right))
+    return left == right
 
 
 def validate_descriptor(raw):
@@ -175,7 +206,7 @@ def verify_checkout(checkout, binding, adoption, public_artifacts):
             actual.add(entry.relative_to(root).as_posix())
     need(bool(files) and actual == files, "Source inventory differs")
     original_schema = strict_json((root / PROJECTIONS["schema"]).read_bytes())
-    need(original_schema == strict_json(public_artifacts["schema"]),
+    need(json_semantically_equal(original_schema, strict_json(public_artifacts["schema"])),
          "Adoption schema semantic projection differs")
     need((root / PROJECTIONS["operationsSchema"]).read_bytes() == public_artifacts["operationsSchema"],
          "Operations schema byte projection differs")
