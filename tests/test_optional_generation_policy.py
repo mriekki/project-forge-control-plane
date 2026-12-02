@@ -15,6 +15,7 @@ QUALIFIED_RELEASES = (
     ("ccffdc6ea46d14f1d0fd32483ad80be5c5499d4a", "4.36.4"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.36.4"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.36.6"),
+    ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.36.7"),
 )
 
 
@@ -112,7 +113,7 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
                 bad[field] = value
                 with self.subTest(profile=profile, field=field), self.assertRaises(PolicyError):
                     select(policy, bad, **inputs, advertised_profiles=[profile])
-            for invalid in ("4.36.5", "4.36.7"):
+            for invalid in ("4.36.5", "4.36.8"):
                 bad = copy.deepcopy(manifest)
                 bad["generation"]["project-forge"]["version"] = invalid
                 with self.subTest(profile=profile, version=invalid), self.assertRaises(PolicyError):
@@ -122,6 +123,68 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
             bad["generation"]["project-forge"]["profile"] = "greenfield-release-notes-project"
             with self.assertRaises(PolicyError):
                 select(policy, bad, **inputs, advertised_profiles=[profile])
+
+
+    def test_staged_4367_policy_preserves_live_4366_and_requires_exact_advancement(self):
+        candidate = load(ROOT / "config/optional-generation-approvals.json")
+        revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
+        prior = copy.deepcopy(candidate)
+        prior["qualifiedProfiles"] = [
+            entry for entry in candidate["qualifiedProfiles"]
+            if entry["packageVersion"] != "4.36.7"
+        ]
+        self.assertEqual(len(prior["qualifiedProfiles"]), 8)
+        self.assertEqual(candidate["qualifiedProfiles"][:8], prior["qualifiedProfiles"])
+        self.assertEqual(len(candidate["qualifiedProfiles"]), 10)
+        for profile in (AUTH, FEEDBACK):
+            _, manifest, inputs = self.fixture(profile)
+            manifest["bootstrap"]["commit"] = revision
+            manifest["generation"]["project-forge"]["version"] = "4.36.6"
+            inputs.update(revision=revision, stable_version="4.36.6",
+                          advertised_profiles=[AUTH, FEEDBACK])
+            with self.subTest(profile=profile):
+                expected = {"profile": profile, "package_version": "4.36.6"}
+                self.assertEqual(select(prior, manifest, **inputs), expected)
+                self.assertEqual(select(candidate, manifest, **inputs), expected)
+                proposed = copy.deepcopy(manifest)
+                proposed["generation"]["project-forge"]["version"] = "4.36.7"
+                advanced = {**inputs, "stable_version": "4.36.7"}
+                # Staged policy alone cannot authorize the proposed release
+                # while the live descriptor still selects the previous one.
+                with self.assertRaises(PolicyError):
+                    select(candidate, proposed, **inputs)
+                with self.assertRaises(PolicyError):
+                    select(prior, proposed, **advanced)
+                with self.assertRaises(PolicyError):
+                    select(candidate, manifest, **advanced)
+                self.assertEqual(select(candidate, proposed, **advanced),
+                                 {"profile": profile, "package_version": "4.36.7"})
+                for ads in ([], [profile, profile],
+                            [FEEDBACK if profile == AUTH else AUTH],
+                            [profile, "greenfield-release-notes-project"]):
+                    with self.subTest(advertisement=ads), self.assertRaises(PolicyError):
+                        select(candidate, proposed, **{**advanced, "advertised_profiles": ads})
+                for field, value in (("state", "draft"), ("schemaVersion", 1),
+                                     ("schemaVersion", True)):
+                    bad = copy.deepcopy(proposed)
+                    bad[field] = value
+                    with self.subTest(field=field, value=value), self.assertRaises(PolicyError):
+                        select(candidate, bad, **advanced)
+                for field, value in (("package", "other-package"),
+                                     ("profile", "greenfield-release-notes-project"),
+                                     ("version", "latest")):
+                    bad = copy.deepcopy(proposed)
+                    bad["generation"]["project-forge"][field] = value
+                    with self.subTest(field=field, value=value), self.assertRaises(PolicyError):
+                        select(candidate, bad, **advanced)
+                for version in ("4.36.5", "4.36.8"):
+                    bad = copy.deepcopy(proposed)
+                    bad["generation"]["project-forge"]["version"] = version
+                    with self.subTest(version=version), self.assertRaises(PolicyError):
+                        select(candidate, bad, **{**advanced, "stable_version": version})
+        _, standard, inputs = self.fixture(STANDARD)
+        self.assertEqual(select(candidate, standard, **inputs),
+                         select(prior, standard, **inputs))
 
     def test_corrected_revision_cannot_borrow_old_package_qualification(self):
         policy = load(ROOT / "config/optional-generation-approvals.json")
