@@ -17,6 +17,7 @@ QUALIFIED_RELEASES = (
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.36.6"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.36.7"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.0"),
+    ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.1"),
 )
 
 
@@ -130,7 +131,7 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
         candidate = load(ROOT / "config/optional-generation-approvals.json")
         candidate["qualifiedProfiles"] = [
             entry for entry in candidate["qualifiedProfiles"]
-            if entry["packageVersion"] != "4.37.0"
+            if entry["packageVersion"] not in ("4.37.0", "4.37.1")
         ]
         revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
         prior = copy.deepcopy(candidate)
@@ -196,7 +197,7 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
         prior = copy.deepcopy(candidate)
         prior["qualifiedProfiles"] = [
             entry for entry in candidate["qualifiedProfiles"]
-            if entry["packageVersion"] != "4.37.0"
+            if entry["packageVersion"] not in ("4.37.0", "4.37.1")
         ]
         self.assertEqual(candidate["qualifiedProfiles"][:10], prior["qualifiedProfiles"])
         revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
