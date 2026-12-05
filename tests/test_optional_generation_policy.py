@@ -18,6 +18,7 @@ QUALIFIED_RELEASES = (
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.36.7"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.0"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.1"),
+    ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.2"),
 )
 
 
@@ -131,7 +132,7 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
         candidate = load(ROOT / "config/optional-generation-approvals.json")
         candidate["qualifiedProfiles"] = [
             entry for entry in candidate["qualifiedProfiles"]
-            if entry["packageVersion"] not in ("4.37.0", "4.37.1")
+            if entry["packageVersion"] not in ("4.37.0", "4.37.1", "4.37.2")
         ]
         revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
         prior = copy.deepcopy(candidate)
@@ -194,6 +195,10 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
 
     def test_staged_4370_policy_preserves_live_4367_and_requires_exact_advancement(self):
         candidate = load(ROOT / "config/optional-generation-approvals.json")
+        candidate["qualifiedProfiles"] = [
+            entry for entry in candidate["qualifiedProfiles"]
+            if entry["packageVersion"] != "4.37.2"
+        ]
         prior = copy.deepcopy(candidate)
         prior["qualifiedProfiles"] = [
             entry for entry in candidate["qualifiedProfiles"]
@@ -224,6 +229,56 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
                                  {"profile": profile, "package_version": "4.37.0"})
                 with self.assertRaises(PolicyError):
                     select(candidate, proposed, **{**advanced, "advertised_profiles": []})
+        _, standard, inputs = self.fixture(STANDARD)
+        self.assertEqual(select(candidate, standard, **inputs),
+                         select(prior, standard, **inputs))
+
+    def test_staged_4372_policy_preserves_live_4371_and_requires_exact_advancement(self):
+        candidate = load(ROOT / "config/optional-generation-approvals.json")
+        revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
+        expected_new = [
+            {"bootstrapRevision": revision, "packageVersion": "4.37.2", "profile": AUTH},
+            {"bootstrapRevision": revision, "packageVersion": "4.37.2", "profile": FEEDBACK},
+        ]
+        self.assertEqual(candidate["qualifiedProfiles"][-2:], expected_new)
+        prior = copy.deepcopy(candidate)
+        prior["qualifiedProfiles"] = prior["qualifiedProfiles"][:-2]
+        self.assertEqual(candidate["qualifiedProfiles"][:-2], prior["qualifiedProfiles"])
+
+        for profile in (AUTH, FEEDBACK):
+            _, manifest, inputs = self.fixture(profile)
+            manifest["bootstrap"]["commit"] = revision
+            manifest["generation"]["project-forge"]["version"] = "4.37.1"
+            inputs.update(revision=revision, stable_version="4.37.1",
+                          advertised_profiles=[AUTH, FEEDBACK])
+            with self.subTest(profile=profile):
+                current = {"profile": profile, "package_version": "4.37.1"}
+                self.assertEqual(select(prior, manifest, **inputs), current)
+                self.assertEqual(select(candidate, manifest, **inputs), current)
+
+                proposed = copy.deepcopy(manifest)
+                proposed["generation"]["project-forge"]["version"] = "4.37.2"
+                advanced = {**inputs, "stable_version": "4.37.2"}
+                with self.assertRaises(PolicyError):
+                    select(candidate, proposed, **inputs)
+                with self.assertRaises(PolicyError):
+                    select(prior, proposed, **advanced)
+                with self.assertRaises(PolicyError):
+                    select(candidate, manifest, **advanced)
+                self.assertEqual(select(candidate, proposed, **advanced),
+                                 {"profile": profile, "package_version": "4.37.2"})
+
+                for advertisements in ([], [profile, profile],
+                                       [FEEDBACK if profile == AUTH else AUTH]):
+                    with self.subTest(advertisement=advertisements), self.assertRaises(PolicyError):
+                        select(candidate, proposed,
+                               **{**advanced, "advertised_profiles": advertisements})
+                future = copy.deepcopy(proposed)
+                future["generation"]["project-forge"]["version"] = "4.37.3"
+                with self.assertRaises(PolicyError):
+                    select(candidate, future,
+                           **{**advanced, "stable_version": "4.37.3"})
+
         _, standard, inputs = self.fixture(STANDARD)
         self.assertEqual(select(candidate, standard, **inputs),
                          select(prior, standard, **inputs))
