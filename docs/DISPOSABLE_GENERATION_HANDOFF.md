@@ -17,9 +17,13 @@ Use only **after** independently verified Bootstrap source and exact package
 archive acquisition, with all source credentials revoked and no target
 credential present. The selected package version, integrity and profile must
 come from independently accepted policy, not the generated workspace.
-Hosted unit tests prove the local handoff mechanics only. Actual protected
-source-only transport and separately reviewed disposable GitHub target
-publication remain required. The current remote generation handler still
-rejects optional profiles; this helper does not bypass that contract or
-authorize household/feedback generation. No changes to active generation,
-Adoption, or Production.
+Hosted unit tests and this local proof establish handoff mechanics only. This
+helper does not transport private Bootstrap source, authorize a request, or
+publish a Project to GitHub. The active remote workflow permits optional
+profiles only when reviewed policy qualifies the exact Bootstrap revision,
+package version, and profile, and the same public descriptor advertises that
+profile. Normal owner, target, private-manifest, source-transport, and
+generated/copy/index checks still apply. The local proof does not replace
+those checks or authorize provider access, household membership, or
+Production. Using this helper does not alter active generation, Adoption, or
+Production.
