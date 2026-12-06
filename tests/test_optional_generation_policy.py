@@ -20,6 +20,7 @@ QUALIFIED_RELEASES = (
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.1"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.2"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.3"),
+    ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.4"),
 )
 
 
@@ -133,7 +134,7 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
         candidate = load(ROOT / "config/optional-generation-approvals.json")
         candidate["qualifiedProfiles"] = [
             entry for entry in candidate["qualifiedProfiles"]
-            if entry["packageVersion"] not in ("4.37.0", "4.37.1", "4.37.2", "4.37.3")
+            if entry["packageVersion"] not in ("4.37.0", "4.37.1", "4.37.2", "4.37.3", "4.37.4")
         ]
         revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
         prior = copy.deepcopy(candidate)
@@ -198,7 +199,7 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
         candidate = load(ROOT / "config/optional-generation-approvals.json")
         candidate["qualifiedProfiles"] = [
             entry for entry in candidate["qualifiedProfiles"]
-            if entry["packageVersion"] not in ("4.37.2", "4.37.3")
+            if entry["packageVersion"] not in ("4.37.2", "4.37.3", "4.37.4")
         ]
         prior = copy.deepcopy(candidate)
         prior["qualifiedProfiles"] = [
@@ -238,7 +239,7 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
         candidate = load(ROOT / "config/optional-generation-approvals.json")
         candidate["qualifiedProfiles"] = [
             entry for entry in candidate["qualifiedProfiles"]
-            if entry["packageVersion"] != "4.37.3"
+            if entry["packageVersion"] not in ("4.37.3", "4.37.4")
         ]
         revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
         expected_new = [
@@ -290,6 +291,10 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
 
     def test_staged_4373_policy_preserves_live_4372_and_requires_exact_advancement(self):
         candidate = load(ROOT / "config/optional-generation-approvals.json")
+        candidate["qualifiedProfiles"] = [
+            entry for entry in candidate["qualifiedProfiles"]
+            if entry["packageVersion"] != "4.37.4"
+        ]
         revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
         expected_new = [
             {"bootstrapRevision": revision, "packageVersion": "4.37.3", "profile": AUTH},
@@ -339,6 +344,30 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
         _, standard, inputs = self.fixture(STANDARD)
         self.assertEqual(select(candidate, standard, **inputs),
                          select(prior, standard, **inputs))
+
+    def test_staged_4374_policy_preserves_live_4373_until_alignment(self):
+        candidate = load(ROOT / "config/optional-generation-approvals.json")
+        prior = {**candidate, "qualifiedProfiles": [
+            entry for entry in candidate["qualifiedProfiles"]
+            if entry["packageVersion"] != "4.37.4"
+        ]}
+        for profile in (AUTH, FEEDBACK):
+            _, manifest, inputs = self.fixture(profile)
+            revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
+            manifest["bootstrap"]["commit"] = revision
+            manifest["generation"]["project-forge"]["version"] = "4.37.3"
+            inputs.update(revision=revision, stable_version="4.37.3", advertised_profiles=[AUTH, FEEDBACK])
+            with self.subTest(profile=profile):
+                self.assertEqual(select(candidate, manifest, **inputs),
+                                 {"profile": profile, "package_version": "4.37.3"})
+                manifest["generation"]["project-forge"]["version"] = "4.37.4"
+                advanced = {**inputs, "stable_version": "4.37.4"}
+                with self.assertRaises(PolicyError):
+                    select(candidate, manifest, **inputs)
+                with self.assertRaises(PolicyError):
+                    select(prior, manifest, **advanced)
+                self.assertEqual(select(candidate, manifest, **advanced),
+                                 {"profile": profile, "package_version": "4.37.4"})
 
     def test_corrected_revision_cannot_borrow_old_package_qualification(self):
         policy = load(ROOT / "config/optional-generation-approvals.json")
