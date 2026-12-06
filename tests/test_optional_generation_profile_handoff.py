@@ -140,5 +140,33 @@ class OptionalProfileHandoffTests(unittest.TestCase):
             self.assertIn('"${profile_args[@]}"', line)
 
 
+    def test_failed_generation_report_preserves_request_and_safe_resume_guidance(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/generate-project.yml").read_text()
+        report = workflow.split("      - name: Report failed generation\n", 1)[1]
+        for marker in (
+            "if: failure()",
+            'gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY"',
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID",
+            "$GITHUB_RUN_ATTEMPT",
+            "Keep this request as the coordination record",
+            "live target, approved seed/manifest and current supported stable package/profile read-only",
+            "A failed run may have written the target",
+            "Do not duplicate active requests or blindly rerun stale inputs",
+            "https://github.com/mriekki/project-forge-platform/issues",
+            "search existing open and closed requests",
+            "obtain explicit submission approval",
+            "Do not copy private Project details, source, raw logs, credentials or secrets",
+            "No local workspace or private platform repository access is required",
+            "current supported generation trigger and authorization",
+            "obtain approval and link the terminal original",
+            "Do not silently change the manifest or restart discovery",
+        ):
+            self.assertIn(marker, report)
+        self.assertEqual(report.count("gh issue comment"), 1)
+        for forbidden in ("gh issue create", "gh issue close", "gh run rerun", "gh workflow run",
+                          "steps.", "github.event.issue.body", "mriekki/project-forge-source"):
+            self.assertNotIn(forbidden, report)
+
+
 if __name__ == "__main__":
     unittest.main()

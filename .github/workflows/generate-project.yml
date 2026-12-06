@@ -413,4 +413,14 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
         run: |
           gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body \
-            "Remote Project generation failed. No publication success is implied. Inspect this workflow run before retrying or modifying the target repository."
+            "$(cat <<EOF
+          Remote Project generation failed. No publication success is implied.
+          Actions run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (attempt $GITHUB_RUN_ATTEMPT).
+
+          Keep this request as the coordination record. Before retrying, inspect the failed stage and reconcile the live target, approved seed/manifest and current supported stable package/profile read-only. A failed run may have written the target; verify publication and target CI separately. Do not duplicate active requests or blindly rerun stale inputs.
+
+          For a reusable platform defect, search existing open and closed requests at https://github.com/mriekki/project-forge-platform/issues first. Reuse an existing matching Issue; if none exists, preview a sanitized public request and obtain explicit submission approval. Do not copy private Project details, source, raw logs, credentials or secrets into public comments. No local workspace or private platform repository access is required for intake.
+
+          Resume the original approved Project scope after the fix is available. Use the current supported generation trigger and authorization; if a stale request requires replacement, obtain approval and link the terminal original. Do not silently change the manifest or restart discovery. Verify generated publication and target CI before local setup.
+          EOF
+          )"
