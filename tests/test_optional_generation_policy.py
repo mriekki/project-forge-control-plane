@@ -21,6 +21,7 @@ QUALIFIED_RELEASES = (
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.2"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.3"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.4"),
+    ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.5"),
 )
 
 
@@ -134,7 +135,7 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
         candidate = load(ROOT / "config/optional-generation-approvals.json")
         candidate["qualifiedProfiles"] = [
             entry for entry in candidate["qualifiedProfiles"]
-            if entry["packageVersion"] not in ("4.37.0", "4.37.1", "4.37.2", "4.37.3", "4.37.4")
+            if entry["packageVersion"] not in ("4.37.0", "4.37.1", "4.37.2", "4.37.3", "4.37.4", "4.37.5")
         ]
         revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
         prior = copy.deepcopy(candidate)
@@ -199,7 +200,7 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
         candidate = load(ROOT / "config/optional-generation-approvals.json")
         candidate["qualifiedProfiles"] = [
             entry for entry in candidate["qualifiedProfiles"]
-            if entry["packageVersion"] not in ("4.37.2", "4.37.3", "4.37.4")
+            if entry["packageVersion"] not in ("4.37.2", "4.37.3", "4.37.4", "4.37.5")
         ]
         prior = copy.deepcopy(candidate)
         prior["qualifiedProfiles"] = [
@@ -239,7 +240,7 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
         candidate = load(ROOT / "config/optional-generation-approvals.json")
         candidate["qualifiedProfiles"] = [
             entry for entry in candidate["qualifiedProfiles"]
-            if entry["packageVersion"] not in ("4.37.3", "4.37.4")
+            if entry["packageVersion"] not in ("4.37.3", "4.37.4", "4.37.5")
         ]
         revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
         expected_new = [
@@ -293,7 +294,7 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
         candidate = load(ROOT / "config/optional-generation-approvals.json")
         candidate["qualifiedProfiles"] = [
             entry for entry in candidate["qualifiedProfiles"]
-            if entry["packageVersion"] != "4.37.4"
+            if entry["packageVersion"] not in ("4.37.4", "4.37.5")
         ]
         revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
         expected_new = [
@@ -346,28 +347,37 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
                          select(prior, standard, **inputs))
 
     def test_staged_4374_policy_preserves_live_4373_until_alignment(self):
+        self.assert_staged_policy_requires_alignment("4.37.3", "4.37.4", omit=("4.37.5",))
+
+    def test_staged_4375_policy_preserves_live_4374_until_alignment(self):
+        self.assert_staged_policy_requires_alignment("4.37.4", "4.37.5")
+
+    def assert_staged_policy_requires_alignment(self, stable, proposed, *, omit=()):
         candidate = load(ROOT / "config/optional-generation-approvals.json")
+        candidate["qualifiedProfiles"] = [
+            entry for entry in candidate["qualifiedProfiles"] if entry["packageVersion"] not in omit
+        ]
         prior = {**candidate, "qualifiedProfiles": [
             entry for entry in candidate["qualifiedProfiles"]
-            if entry["packageVersion"] != "4.37.4"
+            if entry["packageVersion"] != proposed
         ]}
         for profile in (AUTH, FEEDBACK):
             _, manifest, inputs = self.fixture(profile)
             revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
             manifest["bootstrap"]["commit"] = revision
-            manifest["generation"]["project-forge"]["version"] = "4.37.3"
-            inputs.update(revision=revision, stable_version="4.37.3", advertised_profiles=[AUTH, FEEDBACK])
+            manifest["generation"]["project-forge"]["version"] = stable
+            inputs.update(revision=revision, stable_version=stable, advertised_profiles=[AUTH, FEEDBACK])
             with self.subTest(profile=profile):
                 self.assertEqual(select(candidate, manifest, **inputs),
-                                 {"profile": profile, "package_version": "4.37.3"})
-                manifest["generation"]["project-forge"]["version"] = "4.37.4"
-                advanced = {**inputs, "stable_version": "4.37.4"}
+                                 {"profile": profile, "package_version": stable})
+                manifest["generation"]["project-forge"]["version"] = proposed
+                advanced = {**inputs, "stable_version": proposed}
                 with self.assertRaises(PolicyError):
                     select(candidate, manifest, **inputs)
                 with self.assertRaises(PolicyError):
                     select(prior, manifest, **advanced)
                 self.assertEqual(select(candidate, manifest, **advanced),
-                                 {"profile": profile, "package_version": "4.37.4"})
+                                 {"profile": profile, "package_version": proposed})
 
     def test_corrected_revision_cannot_borrow_old_package_qualification(self):
         policy = load(ROOT / "config/optional-generation-approvals.json")
