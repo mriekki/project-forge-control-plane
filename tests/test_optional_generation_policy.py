@@ -23,6 +23,7 @@ QUALIFIED_RELEASES = (
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.4"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.5"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.6"),
+    ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.7"),
 )
 
 
