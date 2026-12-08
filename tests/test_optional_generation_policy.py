@@ -24,6 +24,7 @@ QUALIFIED_RELEASES = (
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.5"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.6"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.37.7"),
+    ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.38.0"),
 )
 
 
@@ -143,6 +144,29 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
             with self.assertRaises(PolicyError):
                 select(policy, bad, **inputs, advertised_profiles=[profile])
 
+
+    def test_staged_4380_policy_keeps_4377_until_descriptor_advances(self):
+        prior = policy_through("4.37.7")
+        candidate = policy_through("4.38.0")
+        revision = "40999197ec4e9cbf5b550d4045014bb4aea9cd85"
+        for profile in (AUTH, FEEDBACK):
+            _, manifest, inputs = self.fixture(profile)
+            manifest["bootstrap"]["commit"] = revision
+            manifest["generation"]["project-forge"]["version"] = "4.37.7"
+            inputs.update(revision=revision, stable_version="4.37.7",
+                          advertised_profiles=[AUTH, FEEDBACK])
+            with self.subTest(profile=profile):
+                self.assertEqual(select(candidate, manifest, **inputs),
+                                 {"profile": profile, "package_version": "4.37.7"})
+                proposed = copy.deepcopy(manifest)
+                proposed["generation"]["project-forge"]["version"] = "4.38.0"
+                advanced = {**inputs, "stable_version": "4.38.0"}
+                with self.assertRaises(PolicyError):
+                    select(candidate, proposed, **inputs)
+                with self.assertRaises(PolicyError):
+                    select(prior, proposed, **advanced)
+                self.assertEqual(select(candidate, proposed, **advanced),
+                                 {"profile": profile, "package_version": "4.38.0"})
 
     def test_staged_4367_policy_preserves_live_4366_and_requires_exact_advancement(self):
         candidate = policy_through("4.36.7")
