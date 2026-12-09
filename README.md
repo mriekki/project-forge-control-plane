@@ -111,6 +111,10 @@ Normal approved discovery may use `generation.project-forge.integrity: "registry
 
 A missing package/version, integrity mismatch, invalid profile, managed-path conflict, unavailable required access, or failed generation is a stop condition. The workflow never silently substitutes another package, source revision, or destination.
 
+### If generation fails
+
+The existing failure comment on the original request links the exact Actions run and attempt and explains how to reconcile the live target, approved seed/manifest and current supported package/profile before resuming. Follow that comment and the current supported generation workflow; a failed run does not prove that the target was untouched or successfully published. Verify target publication and CI separately. Keep the original request as the coordination record, avoid duplicate active requests or blind retries, and keep private target information and raw logs out of public Issues. The comment also points to the existing sanitized platform-defect intake and authorized resume/replacement path. No local workspace or private platform source access is needed merely to report a defect.
+
 ## Optional generation availability
 
 Standard generation retains its existing compatibility path. The reviewed
