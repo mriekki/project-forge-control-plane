@@ -29,6 +29,7 @@ QUALIFIED_RELEASES = (
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.40.0"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.41.0"),
     ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.42.0"),
+    ("40999197ec4e9cbf5b550d4045014bb4aea9cd85", "4.43.0"),
 )
 
 
@@ -183,6 +184,9 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
 
     def test_staged_442_policy_preserves_live_441_until_alignment(self):
         self.assert_staged_policy_requires_alignment("4.41.0", "4.42.0")
+
+    def test_staged_443_policy_preserves_live_442_until_alignment(self):
+        self.assert_staged_policy_requires_alignment("4.42.0", "4.43.0")
 
     def test_staged_4367_policy_preserves_live_4366_and_requires_exact_advancement(self):
         candidate = policy_through("4.36.7")
