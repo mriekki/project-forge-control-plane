@@ -45,10 +45,70 @@ def exact(value, regex):
     return isinstance(value, str) and regex.fullmatch(value) is not None
 
 
+def parse_version(value):
+    need(exact(value, VERSION), "Invalid semantic version")
+    return tuple(int(part) for part in value.split("."))
+
+
+def _validate_advertised_profiles(advertised_profiles):
+    need(isinstance(advertised_profiles, (list, tuple))
+         and all(isinstance(p, str) and p in OPTIONAL for p in advertised_profiles)
+         and len(set(advertised_profiles)) == len(advertised_profiles),
+         "Invalid public optional profile advertisement")
+
+
+def _schema3_rules(policy):
+    need(set(policy) == {"schemaVersion", "qualifiedBootstrapProfiles"}
+         and isinstance(policy["qualifiedBootstrapProfiles"], list),
+         "Invalid schema-3 qualified profile policy")
+    allowed_keys = {
+        "bootstrapRevision", "minPackageVersion", "maxPackageVersion",
+        "excludedPackageVersions", "profiles",
+    }
+    rules = {}
+    for item in policy["qualifiedBootstrapProfiles"]:
+        need(isinstance(item, dict)
+             and {"bootstrapRevision", "minPackageVersion", "profiles"} <= set(item) <= allowed_keys
+             and exact(item["bootstrapRevision"], SHA)
+             and exact(item["minPackageVersion"], VERSION)
+             and isinstance(item["profiles"], list) and len(item["profiles"]) > 0
+             and all(isinstance(p, str) and p in OPTIONAL for p in item["profiles"])
+             and len(set(item["profiles"])) == len(item["profiles"]),
+             "Invalid schema-3 qualified profile rule")
+        rev = item["bootstrapRevision"]
+        need(rev not in rules, "Duplicate qualified bootstrap revision")
+        min_ver = parse_version(item["minPackageVersion"])
+        max_ver = None
+        if "maxPackageVersion" in item:
+            max_ver = parse_version(item["maxPackageVersion"])
+            need(max_ver >= min_ver, "Invalid maxPackageVersion")
+        excluded = set()
+        if "excludedPackageVersions" in item:
+            raw_ex = item["excludedPackageVersions"]
+            need(isinstance(raw_ex, list)
+                 and all(exact(v, VERSION) for v in raw_ex)
+                 and len(set(raw_ex)) == len(raw_ex),
+                 "Invalid excludedPackageVersions")
+            excluded = set(raw_ex)
+        rules[rev] = {
+            "min": min_ver,
+            "max": max_ver,
+            "excluded": excluded,
+            "profiles": set(item["profiles"]),
+        }
+    return rules
+
+
 def select(policy, manifest, *, revision, stable_version, repository, author,
            advertised_profiles=()):
     need(isinstance(policy, dict), "Invalid optional generation policy")
-    if type(policy.get("schemaVersion")) is int and policy["schemaVersion"] == 2:
+    schema_ver = policy.get("schemaVersion")
+    if type(schema_ver) is int and schema_ver == 3:
+        rules_v3 = _schema3_rules(policy)
+        _validate_advertised_profiles(advertised_profiles)
+        qualified = None
+        approvals = {}
+    elif type(schema_ver) is int and schema_ver == 2:
         need(set(policy) == {"schemaVersion", "qualifiedProfiles"}
              and isinstance(policy["qualifiedProfiles"], list), "Invalid qualified profile policy")
         qualified = set()
@@ -60,17 +120,17 @@ def select(policy, manifest, *, revision, stable_version, repository, author,
             key = (item["bootstrapRevision"], item["packageVersion"], item["profile"])
             need(key not in qualified, "Duplicate qualified profile")
             qualified.add(key)
-        need(isinstance(advertised_profiles, (list, tuple))
-             and all(isinstance(p, str) and p in OPTIONAL for p in advertised_profiles)
-             and len(set(advertised_profiles)) == len(advertised_profiles),
-             "Invalid public optional profile advertisement")
+        _validate_advertised_profiles(advertised_profiles)
+        rules_v3 = None
         approvals = {}
     else:
         qualified = None
+        rules_v3 = None
         approvals = _pilot_approvals(policy)
     return _select(policy, manifest, revision=revision, stable_version=stable_version,
                    repository=repository, author=author, qualified=qualified,
-                   approvals=approvals, advertised_profiles=advertised_profiles)
+                   rules_v3=rules_v3, approvals=approvals,
+                   advertised_profiles=advertised_profiles)
 
 
 def _pilot_approvals(policy):
@@ -93,7 +153,7 @@ def _pilot_approvals(policy):
 
 
 def _select(policy, manifest, *, revision, stable_version, repository, author,
-            qualified, approvals, advertised_profiles):
+            qualified, rules_v3=None, approvals, advertised_profiles):
     need(isinstance(manifest, dict), "Invalid approved generation manifest")
     generation = manifest.get("generation")
     need(isinstance(generation, dict), "Missing generation selection")
@@ -119,7 +179,19 @@ def _select(policy, manifest, *, revision, stable_version, repository, author,
          and selected.get("package") == "@mriekki/project-forge"
          and selected.get("version") == stable_version,
          "Optional request does not match exact approved target and stable contract")
-    if qualified is not None:
+    if rules_v3 is not None:
+        rule = rules_v3.get(revision)
+        ver_tuple = parse_version(stable_version)
+        ok = (
+            rule is not None
+            and profile in rule["profiles"]
+            and ver_tuple >= rule["min"]
+            and (rule["max"] is None or ver_tuple <= rule["max"])
+            and stable_version not in rule["excluded"]
+            and profile in advertised_profiles
+        )
+        need(ok, "Optional profile is not qualified and advertised for this exact stable release")
+    elif qualified is not None:
         need((revision, stable_version, profile) in qualified
              and profile in advertised_profiles,
              "Optional profile is not qualified and advertised for this exact stable release")
