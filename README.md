@@ -118,12 +118,16 @@ The existing failure comment on the original request links the exact Actions run
 ## Optional generation availability
 
 Standard generation retains its existing compatibility path. The reviewed
-`config/optional-generation-approvals.json` schema 2 records qualified exact
-Bootstrap revision, stable package version and optional profile tuples. For an
-optional request the same public descriptor read must advertise that profile
-in `generation.optionalProfiles`. Missing advertisement or an unqualified
-new revision/version fails closed; ordinary generation needs no new per-Project
-platform PR. An authorized Builder's owner-authored request and private approved
+`config/optional-generation-approvals.json` schema 3 records qualified Bootstrap
+revision rules (`minPackageVersion`, optional `maxPackageVersion` /
+`excludedPackageVersions`, and optional `profiles`) so routine `@mriekki/project-forge`
+releases require no per-version Control Plane PR while `bootstrapRevision` and
+`optionalProfiles` remain unchanged. For an optional request the same public
+descriptor read must select the exact `packageVersion` and advertise that profile
+in `generation.optionalProfiles`. Missing advertisement, manifest/descriptor
+mismatch, or an unqualified Bootstrap revision fails closed; ordinary generation
+needs no new per-Project platform PR. Legacy schema 2 and schema 1 remain
+supported for backward compatibility and rollback. An authorized Builder's owner-authored request and private approved
 manifest still must match the exact private target and pass canonical Bootstrap
 validation, scoped App access and generated/copy/index baseline checks.
 

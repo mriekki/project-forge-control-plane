@@ -41,12 +41,15 @@ QUALIFIED_RELEASES = (
 def policy_through(version):
     cutoff = max(index for index, (_, release) in enumerate(QUALIFIED_RELEASES)
                  if release == version)
-    releases = {release for _, release in QUALIFIED_RELEASES[:cutoff + 1]}
-    policy = load(ROOT / "config/optional-generation-approvals.json")
-    policy["qualifiedProfiles"] = [
-        row for row in policy["qualifiedProfiles"] if row["packageVersion"] in releases
-    ]
-    return policy
+    selected = QUALIFIED_RELEASES[:cutoff + 1]
+    return {
+        "schemaVersion": 2,
+        "qualifiedProfiles": [
+            {"bootstrapRevision": rev, "packageVersion": rel, "profile": profile}
+            for rev, rel in selected
+            for profile in (AUTH, FEEDBACK)
+        ],
+    }
 
 
 class OptionalGenerationPolicyTests(unittest.TestCase):
@@ -66,12 +69,23 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
 
     def test_default_policy_does_not_activate_optional_profiles(self):
         policy = load(ROOT / "config/optional-generation-approvals.json")
-        self.assertEqual(policy, {"schemaVersion": 2, "qualifiedProfiles": [
-            {"bootstrapRevision": revision,
-             "packageVersion": version, "profile": profile}
-            for revision, version in QUALIFIED_RELEASES
-            for profile in (AUTH, FEEDBACK)
-        ]})
+        self.assertEqual(policy, {
+            "schemaVersion": 3,
+            "qualifiedBootstrapProfiles": [
+                {
+                    "bootstrapRevision": "ccffdc6ea46d14f1d0fd32483ad80be5c5499d4a",
+                    "minPackageVersion": "4.36.3",
+                    "maxPackageVersion": "4.36.4",
+                    "profiles": [AUTH, FEEDBACK],
+                },
+                {
+                    "bootstrapRevision": "40999197ec4e9cbf5b550d4045014bb4aea9cd85",
+                    "minPackageVersion": "4.36.4",
+                    "excludedPackageVersions": ["4.36.5"],
+                    "profiles": [AUTH, FEEDBACK],
+                },
+            ],
+        })
         for profile in (AUTH, FEEDBACK):
             _, manifest, inputs = self.fixture(profile)
             with self.assertRaises(PolicyError):
@@ -143,12 +157,22 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
                 bad[field] = value
                 with self.subTest(profile=profile, field=field), self.assertRaises(PolicyError):
                     select(policy, bad, **inputs, advertised_profiles=[profile])
-            for invalid in ("4.36.5", "4.36.8"):
+            for invalid in ("4.36.3", "4.36.5"):
                 bad = copy.deepcopy(manifest)
                 bad["generation"]["project-forge"]["version"] = invalid
                 with self.subTest(profile=profile, version=invalid), self.assertRaises(PolicyError):
                     select(policy, bad, **{**inputs, "stable_version": invalid},
                            advertised_profiles=[profile])
+            # Manifest requesting a newer version than live stable_version is refused until current.json advances.
+            ahead = copy.deepcopy(manifest)
+            ahead["generation"]["project-forge"]["version"] = "4.47.0"
+            with self.assertRaises(PolicyError):
+                select(policy, ahead, **inputs, advertised_profiles=[profile])
+            # Once public current.json advances stable_version, schema v3 authorizes without a Control Plane PR.
+            self.assertEqual(
+                select(policy, ahead, **{**inputs, "stable_version": "4.47.0"}, advertised_profiles=[profile]),
+                {"profile": profile, "package_version": "4.47.0"},
+            )
             bad = copy.deepcopy(manifest)
             bad["generation"]["project-forge"]["profile"] = "greenfield-release-notes-project"
             with self.assertRaises(PolicyError):
@@ -454,9 +478,23 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
     def test_invalid_general_policy_rejected(self):
         policy = load(ROOT / "config/optional-generation-approvals.json")
         _, manifest, inputs = self.fixture(STANDARD)
-        for bad in ({**policy, "qualifiedProfiles": policy["qualifiedProfiles"] * 2},
-                    {**policy, "qualifiedProfiles": [{"profile": FEEDBACK}]},
-                    {**policy, "extra": True}):
+        for bad in (
+            {**policy, "qualifiedBootstrapProfiles": policy["qualifiedBootstrapProfiles"] * 2},
+            {**policy, "qualifiedBootstrapProfiles": [{"profiles": [FEEDBACK]}]},
+            {"schemaVersion": 3, "qualifiedBootstrapProfiles": [{
+                "bootstrapRevision": "a" * 40,
+                "minPackageVersion": "4.37.0",
+                "maxPackageVersion": "4.36.4",
+                "profiles": [AUTH],
+            }]},
+            {"schemaVersion": 3, "qualifiedBootstrapProfiles": [{
+                "bootstrapRevision": "a" * 40,
+                "minPackageVersion": "4.36.4",
+                "profiles": [],
+            }]},
+            {"schemaVersion": 2, "qualifiedProfiles": [{"profile": FEEDBACK}]},
+            {**policy, "extra": True},
+        ):
             with self.assertRaises(PolicyError):
                 select(bad, manifest, **inputs)
 
