@@ -39,6 +39,7 @@ jobs:
             --allowed-owners config/allowed-owners.json
 
       - name: Resolve protected Bootstrap source identity
+        if: vars.PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED != 'true'
         id: bootstrap-source
         shell: bash
         env:
@@ -56,12 +57,32 @@ jobs:
           echo "owner=$owner" >> "$GITHUB_OUTPUT"
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
+      - name: Qualify approved monorepo Bootstrap source (separate gate)
+        if: vars.PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED == 'true'
+        shell: bash
+        env:
+          PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED: ${{ vars.PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED }}
+          PROTECTED_OPERATIONAL_BINDINGS: ${{ secrets.BOOTSTRAP_OPERATIONAL_SOURCE_BINDING }}
+          APP_CLIENT_ID: ${{ vars.APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          python tools/bootstrap_operational_source.py materialize --scratch "$RUNNER_TEMP" --output bootstrap
+
       - name: Resolve accepted Bootstrap generation pin
         id: public-contract
         shell: bash
         env:
-          PROJECT_FORGE_BOOTSTRAP_SOURCE_REPOSITORY: ${{ secrets.BOOTSTRAP_SOURCE_REPOSITORY }}
-        run: python tools/project_forge_contract.py resolve-bootstrap
+          PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED: ${{ vars.PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED }}
+          PROJECT_FORGE_BOOTSTRAP_SOURCE_REPOSITORY: ${{ vars.PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED != 'true' && secrets.BOOTSTRAP_SOURCE_REPOSITORY || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED" = 'true' ]; then
+            python tools/project_forge_contract.py resolve-bootstrap --source-mode nested-source \
+              --descriptor "$RUNNER_TEMP/pf-bootstrap-operational-descriptor.json"
+          else
+            python tools/project_forge_contract.py resolve-bootstrap
+          fi
 
       - name: Create Bootstrap source installation token
         if: vars.PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED != 'true'
@@ -83,19 +104,6 @@ jobs:
           token: ${{ steps.source-token.outputs.token }}
           path: bootstrap
           fetch-depth: 1
-
-      - name: Qualify approved monorepo Bootstrap source (separate gate)
-        if: vars.PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED == 'true'
-        shell: bash
-        env:
-          PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED: ${{ vars.PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED }}
-          PROTECTED_OPERATIONAL_BINDINGS: ${{ secrets.BOOTSTRAP_OPERATIONAL_SOURCE_BINDING }}
-          ORIGINAL_REPOSITORY: ${{ secrets.BOOTSTRAP_SOURCE_REPOSITORY }}
-          APP_CLIENT_ID: ${{ vars.APP_CLIENT_ID }}
-          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          python tools/bootstrap_operational_source.py materialize --scratch "$RUNNER_TEMP" --output bootstrap
 
       - name: Verify accepted Bootstrap source and catalog
         id: bootstrap

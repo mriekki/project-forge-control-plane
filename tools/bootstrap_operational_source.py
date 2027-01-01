@@ -17,12 +17,47 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bootstrap_binding_preview import fetch, resolve_policy, verify_public_bytes, strict_json
-from bootstrap_source_binding import SourceBindingError, need
-from bootstrap_source_transport import create_jwt, qualify_one, stage, TransportStageError
+from bootstrap_binding_preview import fetch, verify_public_bytes, strict_json, write_private
+from bootstrap_source_binding import DIGEST, exact, fields, need, validate_binding_policy
+from bootstrap_source_transport import create_jwt, qualify_one, stage
+import public_contract
 
 MAX_FILES = 20000
 MAX_BYTES = 128 * 1024 * 1024
+SNAPSHOT_FILE = "pf-bootstrap-operational-descriptor.json"
+PROOF_FILE = "pf-bootstrap-operational-source.json"
+
+
+def bootstrap_sha256(descriptor):
+    # Bind all public Bootstrap fields (including the portable projection),
+    # not unrelated package-version/contract-document changes. The exact
+    # descriptor bytes are also bound to the individual generation run.
+    bootstrap = descriptor["generation"]["bootstrap"]
+    raw = json.dumps(bootstrap, sort_keys=True, separators=(",", ":"),
+                     ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def resolve_operational_policy(raw, descriptor_bytes):
+    """Review-bound singleton source policy; no legacy operational fallback."""
+    policy = strict_json(raw)
+    fields(policy, {"schemaVersion", "bootstrapSha256", "binding"},
+           "protected operational source policy")
+    need(type(policy["schemaVersion"]) is int and policy["schemaVersion"] == 2
+         and exact(policy["bootstrapSha256"], DIGEST),
+         "Invalid operational source policy version or identity")
+    descriptor = strict_json(descriptor_bytes)
+    need(isinstance(descriptor, dict), "Invalid public descriptor")
+    documents = public_contract.validate_descriptor(descriptor)
+    public_contract.validate_generation_descriptor(descriptor)
+    expected = {descriptor["snapshotPath"] + "/" + n for n in public_contract.REQUIRED_DOCUMENTS}
+    need(len(documents) == len(expected) and {d["path"] for d in documents} == expected,
+         "Unexpected immutable contract document set")
+    need(bootstrap_sha256(descriptor) == policy["bootstrapSha256"],
+         "Exact reviewed public Bootstrap identity differs")
+    binding = validate_binding_policy(descriptor, policy["binding"])
+    need(binding["mode"] == "nested-source", "Standalone nested source required")
+    return binding, descriptor
 
 
 def inventory(root):
@@ -53,7 +88,7 @@ def inventory(root):
     return result
 
 
-def materialize_qualified(policy, descriptor, client_id, key, scratch, destination,
+def materialize_qualified(binding, descriptor, client_id, key, scratch, destination,
                           *, jwt_fn=create_jwt, qualify_fn=qualify_one):
     destination = Path(destination)
     need(not destination.exists() and not destination.is_symlink(),
@@ -65,16 +100,21 @@ def materialize_qualified(policy, descriptor, client_id, key, scratch, destinati
     with tempfile.TemporaryDirectory(prefix="pf-operational-source-", dir=scratch) as tmp:
         root = Path(tmp)
         jwt = stage("app-jwt", jwt_fn, client_id, key, root)
-        original = stage("original-binding", qualify_fn, policy["original"], descriptor,
-                         jwt, root / "original")
-        relocated = stage("candidate-binding", qualify_fn, policy["candidate"], descriptor,
-                          jwt, root / "candidate")
-        need(original == relocated, "Original and relocated Bootstrap source differ")
+        observed = stage("candidate-binding", qualify_fn, binding, descriptor,
+                         jwt, root / "candidate")
+        need(isinstance(observed, dict) and observed.get("result") == "BOOTSTRAP_SOURCE_BINDING_MATCH"
+             and observed.get("logicalRevision") == binding["logicalRevision"]
+             and observed.get("sourceBindingActivated") is False
+             and observed.get("generationAuthorized") is False
+             and observed.get("productionAuthorized") is False,
+             "Missing qualified source observation")
         candidate = root / "candidate"
-        for seg in policy["candidate"]["sourceRoot"].split("/"):
+        for seg in binding["sourceRoot"].split("/"):
             candidate = candidate / seg
             need(candidate.is_dir() and not candidate.is_symlink(), "Unsafe relocated source root")
         source = inventory(candidate)
+        need(type(observed.get("fileCount")) is int and observed["fileCount"] == len(source),
+             "Qualified source inventory differs")
         try:
             # Even a partial copy error must leave no executable source tree.
             created = True
@@ -84,8 +124,8 @@ def materialize_qualified(policy, descriptor, client_id, key, scratch, destinati
             if created and destination.is_dir() and not destination.is_symlink():
                 shutil.rmtree(destination)
             raise
-    return {"schemaVersion": 1, "logicalRevision": policy["original"]["logicalRevision"],
-            "sourceTree": policy["candidate"]["sourceTree"], "sourceFileCount": len(source),
+    return {"schemaVersion": 2, "logicalRevision": binding["logicalRevision"],
+            "sourceTree": binding["sourceTree"], "sourceFileCount": len(source),
             "fileInventorySha256": hashlib.sha256(
                 json.dumps(source, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
             "sourceBindingActivated": False, "targetWritten": False, "productionAuthorized": False}
@@ -100,26 +140,48 @@ def run_materialize(destination, scratch):
     # existing read-only preview secret is not an activation authorization.
     raw = os.environ.pop("PROTECTED_OPERATIONAL_BINDINGS", "").encode()
     need(bool(raw), "Separately accepted operational source policy missing")
-    descriptor_bytes = fetch("https://raw.githubusercontent.com/mriekki/project-forge-platform/main/chatgpt/current.json")
-    policy, descriptor = resolve_policy(raw, descriptor_bytes,
-                                        os.environ.pop("ORIGINAL_REPOSITORY"))
+    descriptor_bytes = fetch(public_contract.DEFAULT_DESCRIPTOR_URL)
+    binding, descriptor = resolve_operational_policy(raw, descriptor_bytes)
     verify_public_bytes(descriptor)
+    scratch = Path(scratch)
+    snapshot = scratch / SNAPSHOT_FILE
+    proof = scratch / PROOF_FILE
+    need(not snapshot.exists() and not snapshot.is_symlink()
+         and not proof.exists() and not proof.is_symlink(),
+         "Refusing to replace an existing operational witness")
     client = os.environ.pop("APP_CLIENT_ID")
     key = os.environ.pop("APP_PRIVATE_KEY")
-    result = materialize_qualified(policy, descriptor, client, key, scratch, destination)
-    need(result["logicalRevision"] == descriptor["generation"]["bootstrap"]["revision"],
-         "Operational logical revision differs")
-    proof = Path(scratch) / "pf-bootstrap-operational-source.json"
-    fd = os.open(proof, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        json.dump(result, stream, sort_keys=True)
+    result = materialize_qualified(binding, descriptor, client, key, scratch, destination)
+    try:
+        need(result["logicalRevision"] == descriptor["generation"]["bootstrap"]["revision"],
+             "Operational logical revision differs")
+        # The generation pin and package/profile resolver will consume this same
+        # verified byte snapshot, not a second independently fetched descriptor.
+        result["descriptorSha256"] = hashlib.sha256(descriptor_bytes).hexdigest()
+        write_private(snapshot, descriptor_bytes)
+        write_private(proof, json.dumps(result, sort_keys=True).encode("utf-8"))
+    except Exception:
+        # Do not leave executable materialization after failing to write its
+        # witness. A partial witness also prevents retry in the same scratch.
+        dest = Path(destination)
+        if dest.is_dir() and not dest.is_symlink():
+            shutil.rmtree(dest)
+        raise
     print("BOOTSTRAP_OPERATIONAL_SOURCE_QUALIFIED NO_TARGET_TOKEN=true SOURCE_LOGICAL_REVISION_PRESERVED=true")
 
 
 def verify_proof(scratch, accepted_revision, materialized):
-    proof = strict_json((Path(scratch) / "pf-bootstrap-operational-source.json").read_bytes())
-    need(isinstance(proof, dict) and proof.get("schemaVersion") == 1
+    scratch = Path(scratch)
+    proof_path, snapshot_path = scratch / PROOF_FILE, scratch / SNAPSHOT_FILE
+    need(all(p.is_file() and not p.is_symlink() for p in (proof_path, snapshot_path)),
+         "Missing regular operational witness files")
+    proof = strict_json(proof_path.read_bytes())
+    snapshot = snapshot_path.read_bytes()
+    need(isinstance(proof, dict) and type(proof.get("schemaVersion")) is int
+         and proof["schemaVersion"] == 2
          and proof.get("logicalRevision") == accepted_revision
+         and type(proof.get("sourceFileCount")) is int
+         and proof.get("descriptorSha256") == hashlib.sha256(snapshot).hexdigest()
          and proof.get("sourceBindingActivated") is False
          and proof.get("targetWritten") is False and proof.get("productionAuthorized") is False,
          "Missing authenticated operational source witness")
@@ -127,6 +189,13 @@ def verify_proof(scratch, accepted_revision, materialized):
     need(len(actual) == proof["sourceFileCount"] and
          hashlib.sha256(json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
          == proof["fileInventorySha256"], "Qualified source changed before verification")
+    descriptor = strict_json(snapshot)
+    need(descriptor["generation"]["bootstrap"]["revision"] == accepted_revision,
+         "Operational descriptor revision differs")
+    # A descriptor change during this run, even a package-only change, requires
+    # retrying with one new consistent snapshot, not changing the source binding.
+    need(fetch(public_contract.DEFAULT_DESCRIPTOR_URL) == snapshot,
+         "Public descriptor changed during operational qualification")
     return True
 
 

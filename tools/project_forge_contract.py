@@ -47,7 +47,9 @@ def _protected_bootstrap_repository() -> str:
     return repository
 
 
-def resolve_bootstrap_generation(descriptor: dict[str, Any]) -> dict[str, Any]:
+def resolve_bootstrap_generation(descriptor: dict[str, Any], *, source_mode: str = "legacy") -> dict[str, Any]:
+    if source_mode not in ("legacy", "nested-source"):
+        raise ProjectForgeContractError("Unexpected Bootstrap source mode")
     generation = descriptor.get("generation")
     if not isinstance(generation, dict):
         raise ProjectForgeContractError("Project Forge descriptor generation must be an object")
@@ -65,7 +67,10 @@ def resolve_bootstrap_generation(descriptor: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(catalog_version, int) or isinstance(catalog_version, bool) or catalog_version < 1:
         raise ProjectForgeContractError("generation.bootstrap.catalogVersion must be a positive integer")
 
-    protected_repository = _protected_bootstrap_repository()
+    # The standalone operational route has already authenticated its protected
+    # binding. It resolves only privacy-safe public pins from the verified
+    # descriptor snapshot and does not need the archived source locator.
+    protected_repository = _protected_bootstrap_repository() if source_mode == "legacy" else None
     revision = bootstrap.get("revision")
 
     if revision is not None:
@@ -78,6 +83,8 @@ def resolve_bootstrap_generation(descriptor: dict[str, Any]) -> dict[str, Any]:
                 "Privacy-safe generation.bootstrap.revision must not be combined with source repository/commit fields"
             )
     else:
+        if source_mode != "legacy":
+            raise ProjectForgeContractError("Standalone source requires a privacy-safe Bootstrap revision")
         # Transitional compatibility for public contract v11. Remove this branch only
         # after every supported caller has advanced beyond the legacy descriptor shape.
         repository = bootstrap.get("repository")
@@ -150,8 +157,10 @@ def resolve_optional_profiles(generation: dict[str, Any]) -> list[str]:
 
 
 def _resolve_command(args: argparse.Namespace) -> int:
+    if args.source_mode == "nested-source" and args.descriptor.startswith(("https://", "http://")):
+        raise ProjectForgeContractError("Standalone source requires the verified local descriptor snapshot")
     descriptor = _load_json_source(args.descriptor)
-    bootstrap = resolve_bootstrap_generation(descriptor)
+    bootstrap = resolve_bootstrap_generation(descriptor, source_mode=args.source_mode)
     values = {
         "bootstrap_revision": str(bootstrap["revision"]),
         "bootstrap_protocol_version": str(bootstrap["protocolVersion"]),
@@ -189,6 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     resolve = commands.add_parser("resolve-bootstrap")
     resolve.add_argument("--descriptor", default=DEFAULT_DESCRIPTOR_URL)
+    resolve.add_argument("--source-mode", choices=("legacy", "nested-source"), default="legacy")
     resolve.set_defaults(func=_resolve_command)
 
     verify = commands.add_parser("verify-bootstrap")

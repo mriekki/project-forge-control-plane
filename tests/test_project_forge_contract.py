@@ -124,6 +124,39 @@ class ProjectForgeContractTests(unittest.TestCase):
             ):
                 project_forge_contract.resolve_bootstrap_generation(self.descriptor())
 
+    def test_standalone_resolves_privacy_safe_pin_without_legacy_configuration(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(project_forge_contract.resolve_bootstrap_generation(
+                self.descriptor(), source_mode="nested-source"),
+                {"revision": "a" * 40, "protocolVersion": 12, "catalogVersion": 12})
+            with self.assertRaisesRegex(project_forge_contract.ProjectForgeContractError,
+                                       "requires a privacy-safe Bootstrap revision"):
+                project_forge_contract.resolve_bootstrap_generation(
+                    self.legacy_descriptor(), source_mode="nested-source")
+            invalid = self.descriptor()
+            invalid["generation"]["bootstrap"]["repository"] = "example/incorrect"
+            with self.assertRaises(project_forge_contract.ProjectForgeContractError):
+                project_forge_contract.resolve_bootstrap_generation(invalid, source_mode="nested-source")
+
+    def test_standalone_cli_resolves_package_and_profiles_from_the_same_local_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = Path(tmp) / "descriptor.json"
+            output = Path(tmp) / "output"
+            descriptor = self.descriptor()
+            descriptor["generation"]["packageVersion"] = "4.56.0"
+            descriptor["generation"]["optionalProfiles"] = ["greenfield-household-project"]
+            saved.write_text(json.dumps(descriptor), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}, clear=True), \
+                    mock.patch.object(project_forge_contract.urllib.request, "urlopen") as remote:
+                self.assertEqual(project_forge_contract.main(["resolve-bootstrap", "--source-mode", "nested-source",
+                    "--descriptor", str(saved)]), 0)
+                self.assertEqual(project_forge_contract.main(["resolve-bootstrap", "--source-mode", "nested-source"]), 2)
+                remote.assert_not_called()
+            values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(values["bootstrap_revision"], "a" * 40)
+            self.assertEqual(values["stable_package_version"], "4.56.0")
+            self.assertEqual(json.loads(values["advertised_optional_profiles"]), ["greenfield-household-project"])
+
     def test_checked_out_bootstrap_catalog_must_match_public_compatibility(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
