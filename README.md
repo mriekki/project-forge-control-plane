@@ -111,6 +111,30 @@ Normal approved discovery may use `generation.project-forge.integrity: "registry
 
 A missing package/version, integrity mismatch, invalid profile, managed-path conflict, unavailable required access, or failed generation is a stop condition. The workflow never silently substitutes another package, source revision, or destination.
 
+### Standalone reviewed Bootstrap source transport
+
+The operational successor route remains default-off. When explicitly enabled
+by the owner, it consumes a protected version-2 operational policy containing
+`schemaVersion`, `bootstrapSha256` and a single reviewed `binding` in
+`nested-source` mode. The digest is SHA-256 of the complete public
+`generation.bootstrap` object encoded as UTF-8 JSON with sorted keys, compact
+separators, no ASCII escaping and no non-finite numbers. Physical source
+repository identity, exact commit/tree, and root stay in protected configuration.
+No original repository or paired relocation qualification is required by this
+route. The prior paired policy remains a separate read-only preview, not an
+operational fallback; the default-off original-owner route is unchanged.
+
+An unrelated npm package release does not invalidate the reviewed Bootstrap
+binding. A changed Bootstrap identity requires separately approved qualification.
+Each generation run still validates the complete public contract and portable
+requirements bytes, resolves source and package/profile selection from one
+protected runner-local descriptor snapshot, and refuses descriptor or source
+drift before obtaining the target token. Existing optional-profile admission and
+package integrity requirements remain in force. The source-only token is
+revoked before target access, and neither protected binding details nor the
+local qualification witness are published. Activation and pin promotion are
+separate owner-authorized operations, not consequences of merging code.
+
 ### If generation fails
 
 The existing failure comment on the original request links the exact Actions run and attempt and explains how to reconcile the live target, approved seed/manifest and current supported package/profile before resuming. Follow that comment and the current supported generation workflow; a failed run does not prove that the target was untouched or successfully published. Verify target publication and CI separately. Keep the original request as the coordination record, avoid duplicate active requests or blind retries, and keep private target information and raw logs out of public Issues. The comment also points to the existing sanitized platform-defect intake and authorized resume/replacement path. No local workspace or private platform source access is needed merely to report a defect.
