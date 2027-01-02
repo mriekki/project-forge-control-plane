@@ -1,0 +1,164 @@
+name: Verify Bootstrap Operational Source (NO GENERATION)
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_descriptor_sha256:
+        description: Expected SHA-256 of the live public descriptor
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      EXPECTED_DESCRIPTOR_SHA256: ${{ inputs.expected_descriptor_sha256 }}
+    steps:
+      - name: Authorize owner dispatch on canonical main
+        shell: bash
+        env:
+          PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED: ${{ vars.PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" != 'mriekki/project-forge-control-plane' ||
+                "$GITHUB_EVENT_NAME" != 'workflow_dispatch' ||
+                "$GITHUB_REF" != 'refs/heads/main' ||
+                "$GITHUB_ACTOR" != "$GITHUB_REPOSITORY_OWNER" ||
+                "$GITHUB_TRIGGERING_ACTOR" != "$GITHUB_REPOSITORY_OWNER" ]]; then
+            echo 'Owner dispatch (including reruns) on canonical main is required' >&2
+            exit 2
+          fi
+          if ! [[ "$EXPECTED_DESCRIPTOR_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo 'An exact lowercase public descriptor SHA-256 is required' >&2
+            exit 2
+          fi
+          if [[ "$PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED" != 'true' ]]; then
+            echo 'The standalone operational source selector must be enabled' >&2
+            exit 2
+          fi
+      - name: Checkout exact Control Plane event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Check live main and expected public descriptor
+        shell: bash
+        run: |
+          set -euo pipefail
+          live="$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f1)"
+          checked_out="$(git rev-parse HEAD)"
+          if [[ "$checked_out" != "$GITHUB_SHA" || "$live" != "$GITHUB_SHA" ]]; then
+            echo 'Control Plane event, checkout and live main must match' >&2
+            exit 2
+          fi
+          PYTHONPATH=tools python - <<'PY'
+          import hashlib
+          import os
+          from bootstrap_binding_preview import fetch
+          from public_contract import DEFAULT_DESCRIPTOR_URL
+
+          if hashlib.sha256(fetch(DEFAULT_DESCRIPTOR_URL)).hexdigest() != os.environ["EXPECTED_DESCRIPTOR_SHA256"]:
+              raise SystemExit("Live public descriptor does not match the expected SHA-256")
+          PY
+      - name: Allocate private runner scratch
+        id: scratch
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d "$RUNNER_TEMP/pf-bootstrap-operational-verify.XXXXXXXXXX")"
+          printf 'path=%s\n' "$scratch" >> "$GITHUB_OUTPUT"
+      - name: Materialize with the source-only Builder App
+        working-directory: ${{ steps.scratch.outputs.path }}
+        shell: bash
+        env:
+          PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED: ${{ vars.PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED }}
+          PROTECTED_OPERATIONAL_BINDINGS: ${{ secrets.BOOTSTRAP_OPERATIONAL_SOURCE_BINDING }}
+          APP_CLIENT_ID: ${{ vars.APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PROTECTED_OPERATIONAL_BINDINGS" || -z "$APP_CLIENT_ID" || -z "$APP_PRIVATE_KEY" ]]; then
+            echo 'Existing protected operational binding and Builder App configuration are required' >&2
+            exit 2
+          fi
+          if ! python "$GITHUB_WORKSPACE/tools/bootstrap_operational_source.py" materialize \
+            --scratch "$PWD" --output bootstrap >/dev/null 2>&1; then
+            echo 'Operational Bootstrap source materialization refused' >&2
+            exit 2
+          fi
+      - name: Resolve pins from the verified descriptor snapshot
+        id: pins
+        working-directory: ${{ steps.scratch.outputs.path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          snapshot=pf-bootstrap-operational-descriptor.json
+          if ! printf '%s  %s\n' "$EXPECTED_DESCRIPTOR_SHA256" "$snapshot" | sha256sum --check --status; then
+            echo 'Materialized descriptor does not match the expected SHA-256' >&2
+            exit 2
+          fi
+          python "$GITHUB_WORKSPACE/tools/project_forge_contract.py" resolve-bootstrap \
+            --source-mode nested-source --descriptor "$snapshot" >/dev/null
+      - name: Verify source witness and Bootstrap catalog
+        working-directory: ${{ steps.scratch.outputs.path }}
+        shell: bash
+        env:
+          BOOTSTRAP_REVISION: ${{ steps.pins.outputs.bootstrap_revision }}
+          BOOTSTRAP_PROTOCOL_VERSION: ${{ steps.pins.outputs.bootstrap_protocol_version }}
+          BOOTSTRAP_CATALOG_VERSION: ${{ steps.pins.outputs.bootstrap_catalog_version }}
+        run: |
+          set -euo pipefail
+          if ! python "$GITHUB_WORKSPACE/tools/bootstrap_operational_source.py" verify \
+            --scratch "$PWD" --output bootstrap --revision "$BOOTSTRAP_REVISION" >/dev/null 2>&1; then
+            echo 'Operational Bootstrap source witness verification refused' >&2
+            exit 2
+          fi
+          if ! python "$GITHUB_WORKSPACE/tools/project_forge_contract.py" verify-bootstrap \
+            --root bootstrap --protocol-version "$BOOTSTRAP_PROTOCOL_VERSION" \
+            --catalog-version "$BOOTSTRAP_CATALOG_VERSION" >/dev/null 2>&1; then
+            echo 'Operational Bootstrap catalog verification refused' >&2
+            exit 2
+          fi
+      - name: Recheck live public descriptor and exact main
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=tools python - <<'PY'
+          import hashlib
+          import os
+          from bootstrap_binding_preview import fetch
+          from public_contract import DEFAULT_DESCRIPTOR_URL
+
+          if hashlib.sha256(fetch(DEFAULT_DESCRIPTOR_URL)).hexdigest() != os.environ["EXPECTED_DESCRIPTOR_SHA256"]:
+              raise SystemExit("Live public descriptor changed during verification")
+          PY
+          live="$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f1)"
+          if [[ "$live" != "$GITHUB_SHA" ]]; then
+            echo 'Control Plane main changed during verification' >&2
+            exit 2
+          fi
+      - name: Remove private runner scratch
+        if: ${{ always() && steps.scratch.outputs.path != '' }}
+        shell: bash
+        env:
+          SCRATCH: ${{ steps.scratch.outputs.path }}
+        run: |
+          set -euo pipefail
+          if [[ "$(dirname -- "$SCRATCH")" != "$RUNNER_TEMP" ||
+                ! "$(basename -- "$SCRATCH")" =~ ^pf-bootstrap-operational-verify\.[A-Za-z0-9]{10}$ ]]; then
+            echo 'Refusing unsafe verifier scratch cleanup' >&2
+            exit 2
+          fi
+          rm -rf -- "$SCRATCH"
+      - name: Report source-only verification
+        shell: bash
+        run: echo 'BOOTSTRAP_OPERATIONAL_SOURCE_VERIFIED NO_GENERATION=true NO_TARGET_TOKEN=true'

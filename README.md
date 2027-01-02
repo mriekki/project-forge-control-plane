@@ -135,6 +135,28 @@ revoked before target access, and neither protected binding details nor the
 local qualification witness are published. Activation and pin promotion are
 separate owner-authorized operations, not consequences of merging code.
 
+### Verify the activated Bootstrap source without generation
+
+The repository owner can manually run **Verify Bootstrap Operational Source
+(NO GENERATION)** on reviewed, current `main`. Supply the expected SHA-256 of
+the exact live public descriptor bytes. Only the owner can dispatch or rerun
+the workflow. It requires `PF_BOOTSTRAP_MONOREPO_SOURCE_ENABLED=true`, a matching
+`BOOTSTRAP_OPERATIONAL_SOURCE_BINDING`, and the existing Builder App
+configuration. It neither activates the selector nor changes protected settings.
+
+The read-only workflow checks live `main` and the descriptor before using the
+App, then verifies the materialized source and catalog against the same
+descriptor and rechecks live identity. It never executes Bootstrap source,
+obtains target credentials, generates a Project, or uploads source or witnesses.
+Require a successful run with `BOOTSTRAP_OPERATIONAL_SOURCE_VERIFIED` after cleanup.
+
+During a coordinated cutover, run this only after descriptor promotion and
+binding activation, while Generate Project remains suspended and drained. A
+successful verifier run does not prove suspension, package/profile compatibility,
+receipt validity, or required CI; verify those separately before resuming. If the
+verifier fails after promotion, keep generation suspended and recover forward
+without reverting the promoted descriptor.
+
 ### If generation fails
 
 The existing failure comment on the original request links the exact Actions run and attempt and explains how to reconcile the live target, approved seed/manifest and current supported package/profile before resuming. Follow that comment and the current supported generation workflow; a failed run does not prove that the target was untouched or successfully published. Verify target publication and CI separately. Keep the original request as the coordination record, avoid duplicate active requests or blind retries, and keep private target information and raw logs out of public Issues. The comment also points to the existing sanitized platform-defect intake and authorized resume/replacement path. No local workspace or private platform source access is needed merely to report a defect.
