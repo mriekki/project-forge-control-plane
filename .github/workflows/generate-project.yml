@@ -220,6 +220,16 @@ jobs:
             --expected-target-owner "${{ steps.request.outputs.target_owner }}" \
             --allowed-target-owner "${{ steps.request.outputs.target_owner }}" "${profile_args[@]}"
 
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from tools.profile_baselines import parse, resolve_tracking
+
+          tracking = resolve_tracking(parse(Path('target/PROJECT_BOOTSTRAP.json').read_bytes()))
+          with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
+              print(f'approved_tracking={tracking}', file=output)
+          PY
+
       - name: Acquire exact Project Forge package artifact
         id: project-forge-package
         shell: bash
@@ -288,6 +298,7 @@ jobs:
           PROJECT_FORGE_VERSION: ${{ steps.manifest.outputs.project_forge_version }}
           PROJECT_FORGE_PROFILE: ${{ steps.manifest.outputs.project_forge_profile }}
           APPROVED_PROFILE: ${{ steps.profile-policy.outputs.profile }}
+          APPROVED_TRACKING: ${{ steps.manifest.outputs.approved_tracking }}
           PROJECT_FORGE_INTEGRITY: ${{ steps.manifest.outputs.project_forge_integrity }}
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}/project-forge-pycache
         run: |
@@ -338,10 +349,7 @@ jobs:
           if set(components) != set(PROFILES[approved_profile]):
               raise SystemExit('Generated component inventory differs from independently reviewed profile')
           PY
-          profile_args=()
-          if [ "$APPROVED_PROFILE" != 'greenfield-project' ]; then
-            profile_args=(--approved-profile "$APPROVED_PROFILE")
-          fi
+          profile_args=(--approved-profile "$APPROVED_PROFILE" --approved-tracking "$APPROVED_TRACKING")
           python tools/check_baseline_handoff.py generated --generated "$RUNNER_TEMP/generated" "${profile_args[@]}"
 
           if find "$RUNNER_TEMP/generated" -type f -name '*.pyc' -print -quit | grep -q .; then
@@ -361,16 +369,14 @@ jobs:
         env:
           PROJECT_SLUG: ${{ steps.manifest.outputs.project_slug }}
           APPROVED_PROFILE: ${{ steps.profile-policy.outputs.profile }}
+          APPROVED_TRACKING: ${{ steps.manifest.outputs.approved_tracking }}
           BOT_LOGIN: ${{ steps.app-bot.outputs.login }}
           BOT_EMAIL: ${{ steps.app-bot.outputs.email }}
         run: |
           set -euo pipefail
           target="$GITHUB_WORKSPACE/target"
           generated="$RUNNER_TEMP/generated"
-          profile_args=()
-          if [ "$APPROVED_PROFILE" != 'greenfield-project' ]; then
-            profile_args=(--approved-profile "$APPROVED_PROFILE")
-          fi
+          profile_args=(--approved-profile "$APPROVED_PROFILE" --approved-tracking "$APPROVED_TRACKING")
 
           target_branch="$(git -C "$target" branch --show-current)"
           if [ -z "$target_branch" ]; then

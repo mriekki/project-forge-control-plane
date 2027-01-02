@@ -20,9 +20,9 @@ BASELINE_FILES = (
 
 
 if __package__:
-    from .profile_baselines import PROFILES, ProfileBaselineError, filesystem_read, verify_profile
+    from .profile_baselines import PROFILES, TRACKING_VARIANTS, ProfileBaselineError, filesystem_read, verify_profile
 else:
-    from profile_baselines import PROFILES, ProfileBaselineError, filesystem_read, verify_profile
+    from profile_baselines import PROFILES, TRACKING_VARIANTS, ProfileBaselineError, filesystem_read, verify_profile
 
 
 class BaselineHandoffError(RuntimeError):
@@ -82,11 +82,12 @@ def _generated_bytes(generated: Path) -> dict[str, bytes]:
     return {name: _read_bytes(generated, name) for name in BASELINE_FILES}
 
 
-def validate_generated(generated: Path, *, approved_profile: str | None = None) -> dict[str, bytes]:
+def validate_generated(generated: Path, *, approved_profile: str | None = None,
+                       approved_tracking: str | None = None) -> dict[str, bytes]:
     generated = generated.resolve()
-    if approved_profile is not None:
+    if approved_profile is not None or approved_tracking is not None:
         try:
-            values, count = verify_profile(approved_profile, *filesystem_read(generated))
+            values, count = verify_profile(approved_profile, approved_tracking, *filesystem_read(generated))
         except (ProfileBaselineError, OSError) as exc:
             raise BaselineHandoffError(str(exc)) from exc
         print(f"PASS explicit profile baseline ownership ({count} managed paths)")
@@ -115,10 +116,11 @@ def validate_generated(generated: Path, *, approved_profile: str | None = None) 
     return values
 
 
-def validate_copied(generated: Path, target: Path, *, approved_profile: str | None = None) -> dict[str, bytes]:
-    expected = validate_generated(generated, approved_profile=approved_profile)
-    if approved_profile is not None:
-        validate_generated(target, approved_profile=approved_profile)
+def validate_copied(generated: Path, target: Path, *, approved_profile: str | None = None,
+                    approved_tracking: str | None = None) -> dict[str, bytes]:
+    expected = validate_generated(generated, approved_profile=approved_profile, approved_tracking=approved_tracking)
+    if approved_profile is not None or approved_tracking is not None:
+        validate_generated(target, approved_profile=approved_profile, approved_tracking=approved_tracking)
     target = target.resolve()
     for name in expected:
         actual = _read_bytes(target, name)
@@ -146,8 +148,9 @@ def _git(root: Path, *args: str) -> bytes:
     return completed.stdout
 
 
-def validate_staged(generated: Path, target: Path, *, approved_profile: str | None = None) -> None:
-    expected = validate_copied(generated, target, approved_profile=approved_profile)
+def validate_staged(generated: Path, target: Path, *, approved_profile: str | None = None,
+                    approved_tracking: str | None = None) -> None:
+    expected = validate_copied(generated, target, approved_profile=approved_profile, approved_tracking=approved_tracking)
     target = target.resolve()
     for name in expected:
         staged = _git(target, "show", f":{name}")
@@ -176,18 +179,21 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (generated, copied, staged):
         command.add_argument("--approved-profile", choices=tuple(PROFILES),
                              help="Independently accepted exact generation profile (not authorization)")
+        command.add_argument("--approved-tracking", choices=tuple(TRACKING_VARIANTS),
+                             help="Tracking mode independently accepted with --approved-profile")
     return parser
 
 
 def main() -> int:
     args = build_parser().parse_args()
+    selection = {"approved_profile": args.approved_profile, "approved_tracking": args.approved_tracking}
     try:
         if args.command == "generated":
-            validate_generated(args.generated, approved_profile=args.approved_profile)
+            validate_generated(args.generated, **selection)
         elif args.command == "copied":
-            validate_copied(args.generated, args.target, approved_profile=args.approved_profile)
+            validate_copied(args.generated, args.target, **selection)
         elif args.command == "staged":
-            validate_staged(args.generated, args.target, approved_profile=args.approved_profile)
+            validate_staged(args.generated, args.target, **selection)
         else:  # pragma: no cover - argparse enforces the command set.
             raise BaselineHandoffError(f"Unsupported command: {args.command}")
     except BaselineHandoffError as exc:
