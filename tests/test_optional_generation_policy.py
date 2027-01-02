@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STANDARD = "greenfield-project"
 AUTH = "greenfield-household-project"
 FEEDBACK = "greenfield-household-feedback-project"
+COMPOSE_REVISION = "649a5dbbd170b4f1261521e62dda14f7238684ef"
 QUALIFIED_RELEASES = (
     ("ccffdc6ea46d14f1d0fd32483ad80be5c5499d4a", "4.36.3"),
     ("ccffdc6ea46d14f1d0fd32483ad80be5c5499d4a", "4.36.4"),
@@ -84,6 +85,11 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
                     "excludedPackageVersions": ["4.36.5"],
                     "profiles": [AUTH, FEEDBACK],
                 },
+                {
+                    "bootstrapRevision": COMPOSE_REVISION,
+                    "minPackageVersion": "4.57.0",
+                    "profiles": [AUTH, FEEDBACK],
+                },
             ],
         })
         for profile in (AUTH, FEEDBACK):
@@ -96,7 +102,7 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
 
     def test_general_availability_requires_both_exact_qualification_and_advertisement(self):
         policy = load(ROOT / "config/optional-generation-approvals.json")
-        for revision, version in QUALIFIED_RELEASES:
+        for revision, version in (*QUALIFIED_RELEASES, (COMPOSE_REVISION, "4.57.0")):
             for owner in ("builder-one", "builder-two"):
                 for profile in (AUTH, FEEDBACK):
                     _, manifest, inputs = self.fixture(profile)
@@ -141,6 +147,16 @@ class OptionalGenerationPolicyTests(unittest.TestCase):
                         with self.assertRaises(PolicyError):
                             select(policy, future, **{**inputs, "revision": "b" * 40},
                                    advertised_profiles=[profile])
+
+    def test_compose_revision_refuses_predecessor_even_if_advertised(self):
+        policy = load(ROOT / "config/optional-generation-approvals.json")
+        for profile in (AUTH, FEEDBACK):
+            _, manifest, inputs = self.fixture(profile)
+            manifest["bootstrap"]["commit"] = COMPOSE_REVISION
+            manifest["generation"]["project-forge"]["version"] = "4.56.0"
+            inputs.update(revision=COMPOSE_REVISION, stable_version="4.56.0")
+            with self.subTest(profile=profile), self.assertRaisesRegex(PolicyError, "not qualified"):
+                select(policy, manifest, **inputs, advertised_profiles=[AUTH, FEEDBACK])
 
     def test_current_qualification_never_authorizes_unmatched_manifest_or_future_release(self):
         policy = load(ROOT / "config/optional-generation-approvals.json")
