@@ -21,7 +21,7 @@ from pathlib import Path
 from tools.check_baseline_handoff import validate_generated, validate_copied, validate_staged
 from tools.check_staged_baselines import validate_staged_baselines
 from tools.check_staged_diff import check_staged_diff
-from tools.profile_baselines import PROFILES, FILES, parse, safe_path
+from tools.profile_baselines import PROFILES, parse, resolve_tracking, safe_path
 
 MAX_FILES = 20000
 MAX_BYTES = 128 * 1024 * 1024
@@ -96,7 +96,7 @@ def verify_seed(seed_bytes, generated, approved_profile, expected_generation):
         raise DisposableHandoffError("Exact package SRI required") from exc
     expected = {**seed, "state": "generated"}
     need(actual == expected, "Generated manifest differs from exact approved seed")
-    return actual
+    return resolve_tracking(seed)
 
 
 def git(root, *arguments, env):
@@ -126,8 +126,9 @@ def qualify(generated, seed_bytes, approved_profile, expected_generation, scratc
     """Call only after real generation in a credential-free disposable runner."""
     generated, scratch = Path(generated), Path(scratch)
     exact = inventory(generated)
-    verify_seed(seed_bytes, generated, approved_profile, expected_generation)
-    validate_generated(generated, approved_profile=approved_profile)
+    approved_tracking = verify_seed(seed_bytes, generated, approved_profile, expected_generation)
+    selection = {"approved_profile": approved_profile, "approved_tracking": approved_tracking}
+    validate_generated(generated, **selection)
     # No user target, URL, provider or remote credential may be supplied.
     # Build a private local bare remote and populate a new checkout.
     with tempfile.TemporaryDirectory(prefix="pf-local-generation-", dir=scratch) as tmp:
@@ -154,22 +155,23 @@ def qualify(generated, seed_bytes, approved_profile, expected_generation, scratc
             else:
                 shutil.copy2(name, dest)
         need(inventory(target, git_metadata=True) == exact, "Copied generated files differ")
-        validate_copied(generated, target, approved_profile=approved_profile)
+        validate_copied(generated, target, **selection)
         git(target, "add", "-A", env=env)
         need(index_inventory(target, env) == exact,
              "Staged inventory differs (ignored file, filter, mode, or byte drift)")
-        validate_staged(generated, target, approved_profile=approved_profile)
-        validate_staged_baselines(target, approved_profile=approved_profile)
+        validate_staged(generated, target, **selection)
+        validate_staged_baselines(target, **selection)
         need(check_staged_diff(target) == 0, "Staged diff check failed")
         git(target, "commit", "-m", "Disposable generated baseline", env=env)
         git(target, "push", "origin", "HEAD:refs/heads/main", env=env)
         git(root, "clone", "--no-local", "--", str(bare), str(fresh), env=env)
         need(inventory(fresh, git_metadata=True) == exact, "Fresh local clone differs")
-        validate_generated(fresh, approved_profile=approved_profile)
+        validate_generated(fresh, **selection)
         verify_seed(seed_bytes, fresh, approved_profile, expected_generation)
         need(inventory(generated) == exact, "Generated input was mutated")
         canonical = json.dumps(exact, sort_keys=True, separators=(",", ":")).encode()
         return {"result": "DISPOSABLE_LOCAL_GIT_HANDOFF_MATCH", "profile": approved_profile,
+                "tracking": approved_tracking,
                 "fileCount": len(exact), "generatedInventorySha256": sha256(canonical),
                 "exactManifest": True, "managedBaselines": True, "freshCloneMatch": True,
                 "githubTargetWritten": False, "sourceBindingActivated": False,

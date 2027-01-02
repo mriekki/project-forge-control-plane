@@ -1,6 +1,6 @@
 """Non-activating, explicit generation profile baseline verification.
 
-An independently accepted profile must be supplied by the protected caller.
+An independently accepted profile and tracking mode must be supplied by the protected caller.
 This does not authorize optional profiles, providers, or target publication.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ PROFILES = {
     "greenfield-household-project": ("core", "deployment", "authentication"),
     "greenfield-household-feedback-project": ("core", "deployment", "authentication", "feedback"),
 }
+TRACKING_VARIANTS = {"local-docs": {}, "github-issues": {"core": "existing-github"}}
 FILES = {
     "core": "CORE_BASELINE.json",
     "deployment": "DEPLOYMENT_BASELINE.json",
@@ -66,7 +67,16 @@ def parse(raw):
     return obj
 
 
-def verify_profile(approved_profile, read, exists):
+def resolve_tracking(manifest: dict) -> str:
+    generation = manifest.get("generation")
+    need(isinstance(generation, dict), "Missing generation selection")
+    tracking = generation.get("workItemSource", "local-docs")
+    if not isinstance(tracking, str) or tracking not in TRACKING_VARIANTS:
+        raise ProfileBaselineError("Unsupported work-item tracking selection")
+    return tracking
+
+
+def verify_profile(approved_profile, approved_tracking, read, exists):
     """Check schema-v2 baselines and every managed byte via the caller's reader.
 
     Read and existence callbacks must address the same boundary (filesystem
@@ -75,14 +85,18 @@ def verify_profile(approved_profile, read, exists):
     """
     need(isinstance(approved_profile, str) and approved_profile in PROFILES,
          "Unsupported independently selected generation profile")
+    need(isinstance(approved_tracking, str) and approved_tracking in TRACKING_VARIANTS,
+         "Unsupported independently selected tracking mode")
     components = PROFILES[approved_profile]
     umbrella_name = "PROJECT_FORGE_BASELINE.json"
     baseline_names = (umbrella_name, *(FILES[c] for c in components))
     expected = {name: read(name) for name in baseline_names}
     umbrella = parse(expected[umbrella_name])
-    manifest = parse(read("PROJECT_BOOTSTRAP.json"))
-    generation = manifest.get("generation")
-    need(isinstance(generation, dict), "Missing generation selection")
+    manifest_name = "PROJECT_BOOTSTRAP.json"
+    expected[manifest_name] = read(manifest_name)
+    manifest = parse(expected[manifest_name])
+    need(resolve_tracking(manifest) == approved_tracking, "Manifest tracking differs from protected selection")
+    generation = manifest["generation"]
     selected = generation.get("project-forge")
     need(isinstance(selected, dict) and selected.get("package") == "@mriekki/project-forge"
          and exact(selected.get("version"), VERSION) and selected.get("profile") == approved_profile,
@@ -99,9 +113,8 @@ def verify_profile(approved_profile, read, exists):
         need(exists(name) == (c in components), "Missing or unauthorized component baseline")
     for k in ("consumer", "consumerBaseline"):
         need(isinstance(umbrella.get(k), str) and bool(umbrella[k]), "Missing umbrella consumer identity")
-    # No manually installed profile variants are selectable in this remote
-    # generation contract. A new variant requires explicit separate review.
-    need(umbrella.get("componentVariants", {}) == {}, "Unapproved generation component variants")
+    need(umbrella.get("componentVariants", {}) == TRACKING_VARIANTS[approved_tracking],
+         "Unapproved generation component variants")
     owned = {}
     for component in components:
         metadata = umbrella["components"][component]

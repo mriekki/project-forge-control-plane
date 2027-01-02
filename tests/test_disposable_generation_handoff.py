@@ -13,7 +13,7 @@ def write(path, doc):
 
 
 class DisposableGenerationHandoffTests(unittest.TestCase):
-    def fixture(self, profile):
+    def fixture(self, profile, tracking=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         scratch = Path(tmp.name)
@@ -22,6 +22,8 @@ class DisposableGenerationHandoffTests(unittest.TestCase):
         selection = {"package": "@mriekki/project-forge", "version": "4.36.0", "profile": profile,
                      "integrity": "sha512-" + base64.b64encode(bytes(64)).decode("ascii")}
         generation = {"project-forge": selection}
+        if tracking is not None:
+            generation["workItemSource"] = tracking
         if "authentication" in PROFILES[profile]:
             generation["householdAuth"] = {"mode": "google-invite-only"}
         if "feedback" in PROFILES[profile]:
@@ -44,7 +46,8 @@ class DisposableGenerationHandoffTests(unittest.TestCase):
                     "sha256": hashlib.sha256(data).hexdigest()}]})
         write(root / "PROJECT_FORGE_BASELINE.json", {"schemaVersion": 2,
               **{k: selection[k] for k in ("package", "version", "profile")},
-              **identity, "components": components})
+              **identity, "components": components,
+              **({"componentVariants": {"core": "existing-github"}} if tracking == "github-issues" else {})})
         (root / "README.md").write_text("# Disposable Project\n", encoding="utf-8")
         return root, json.dumps(seed).encode(), selection, scratch
 
@@ -61,6 +64,13 @@ class DisposableGenerationHandoffTests(unittest.TestCase):
                 for flag in ("githubTargetWritten", "sourceBindingActivated",
                              "generationAuthorized", "productionAuthorized"):
                     self.assertFalse(result[flag])
+
+    def test_github_issues_disposable_handoff_uses_approved_seed_tracking(self):
+        profile = "greenfield-project"
+        root, seed, selection, scratch = self.fixture(profile, "github-issues")
+        self.assertEqual(qualify(root, seed, profile, selection, scratch)["tracking"], "github-issues")
+        with self.assertRaisesRegex(DisposableHandoffError, "Generated manifest differs from exact approved seed"):
+            qualify(root, seed.replace(b"github-issues", b"local-docs"), profile, selection, scratch)
 
     def test_refuses_unapproved_target_manifest_or_profile(self):
         profile = "greenfield-project"

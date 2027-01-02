@@ -19,9 +19,9 @@ from typing import Any
 
 
 if __package__:
-    from .profile_baselines import PROFILES, ProfileBaselineError, safe_path, verify_profile
+    from .profile_baselines import PROFILES, TRACKING_VARIANTS, ProfileBaselineError, safe_path, verify_profile
 else:
-    from profile_baselines import PROFILES, ProfileBaselineError, safe_path, verify_profile
+    from profile_baselines import PROFILES, TRACKING_VARIANTS, ProfileBaselineError, safe_path, verify_profile
 
 
 class StagedBaselineError(RuntimeError):
@@ -193,9 +193,10 @@ def _validate_component(
     return count
 
 
-def validate_staged_baselines(root: Path, *, approved_profile: str | None = None) -> int:
+def validate_staged_baselines(root: Path, *, approved_profile: str | None = None,
+                              approved_tracking: str | None = None) -> int:
     root = root.resolve()
-    if approved_profile is not None:
+    if approved_profile is not None or approved_tracking is not None:
         # Read exact stage-0 regular files, not a worktree or a symlink blob.
         def entries(name):
             return _git(root, "ls-files", "--stage", "-z", "--", ":(literal)" + safe_path(name))
@@ -215,7 +216,7 @@ def validate_staged_baselines(root: Path, *, approved_profile: str | None = None
                 raise ProfileBaselineError("Unsafe staged managed file")
             return _git(root, "cat-file", "blob", oid.decode("ascii"))
         try:
-            _, total = verify_profile(approved_profile, read, exists)
+            _, total = verify_profile(approved_profile, approved_tracking, read, exists)
             return total
         except (ProfileBaselineError, OSError, UnicodeError) as exc:
             raise StagedBaselineError(str(exc)) from exc
@@ -264,13 +265,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Git worktree root")
     parser.add_argument("--approved-profile", choices=tuple(PROFILES),
                         help="Independently accepted exact generation profile (not authorization)")
+    parser.add_argument("--approved-tracking", choices=tuple(TRACKING_VARIANTS),
+                        help="Tracking mode independently accepted with --approved-profile")
     return parser
 
 
 def main() -> int:
     args = build_parser().parse_args()
     try:
-        total = validate_staged_baselines(args.root, approved_profile=args.approved_profile)
+        total = validate_staged_baselines(args.root, approved_profile=args.approved_profile,
+                                          approved_tracking=args.approved_tracking)
     except StagedBaselineError as exc:
         print(f"FAIL staged Project Forge managed baselines: {exc}", file=sys.stderr)
         return 2
