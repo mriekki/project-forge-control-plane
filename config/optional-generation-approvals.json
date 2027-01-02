@@ -20,6 +20,14 @@
         "greenfield-household-project",
         "greenfield-household-feedback-project"
       ]
+    },
+    {
+      "bootstrapRevision": "649a5dbbd170b4f1261521e62dda14f7238684ef",
+      "minPackageVersion": "4.57.0",
+      "profiles": [
+        "greenfield-household-project",
+        "greenfield-household-feedback-project"
+      ]
     }
   ]
 }
